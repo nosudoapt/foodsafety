@@ -10,6 +10,7 @@ import { isMonthKey } from "@/lib/month-end-inventory";
 import { isDateInMonth } from "@/lib/btb-inventory-api";
 import { requireEditableMonth } from "@/lib/inventory-server-guards";
 import { entryAmount, isDuplicateInvoice, type PurchaseEntry } from "@/lib/inventory-purchases";
+import { expiredMoreThan24Hours } from "@/lib/expiry-radar";
 
 // Purchase entry API. The BTB cookie is validated server-side; the role is
 // resolved from the session token, never from the request body. Supervisor+ may
@@ -56,6 +57,16 @@ async function savePurchase(scope: BtbInventoryScope, req: Request) {
   }
 
   const db = inventoryDb();
+  const cutoff = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  const [expiredDocuments, expiredLicences] = await Promise.all([
+    db.from("compliance_documents").select("expiry_date").eq("location_id", locationId).lte("expiry_date", cutoff),
+    db.from("btb_staff_licences").select("expiry_date").eq("location_id", locationId).lte("expiry_date", cutoff),
+  ]);
+  if (expiredDocuments.error) return databaseFailure(expiredDocuments.error, "Compliance could not be verified before saving this purchase.", 503);
+  if (expiredLicences.error) return databaseFailure(expiredLicences.error, "Staff certification status could not be verified before saving this purchase.", 503);
+  const softLocked = [...(expiredDocuments.data ?? []), ...(expiredLicences.data ?? [])]
+    .some(row => !!row.expiry_date && expiredMoreThan24Hours(row.expiry_date));
+  if (softLocked) return NextResponse.json({ error: "This location has an expired compliance item over 24 hours old. New purchases are paused until it is resolved." }, { status: 423 });
   const editable = await requireEditableMonth(db, count_month, locationId);
   if (!editable.ok) return databaseFailure(editable.cause, editable.error, editable.status);
 

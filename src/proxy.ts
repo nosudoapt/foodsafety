@@ -30,7 +30,7 @@ export async function proxy(request: NextRequest) {
   const chooser = path === "/app" || path === "/btb" || path === "/platform";
   const legacyFolder = pathWithin(path, "/btb/demo");
   const protectedPage = isProtectedPath(path) || pathWithin(path, "/btb") || path === "/trial-expired";
-  const publicAuthPage = path === "/auth/sign-in" || path === "/auth/set-password";
+  const publicAuthPage = path === "/auth/sign-in" || path === "/auth/set-password" || path === "/btb/admin/security";
   if (!retiredDoor && !chooser && !protectedPage && !publicAuthPage) {
     return NextResponse.next({ request: { headers: requestHeaders } });
   }
@@ -43,6 +43,9 @@ export async function proxy(request: NextRequest) {
   const redirectTo = (target: string) => NextResponse.redirect(new URL(target, request.url));
   if (retiredDoor) return redirectTo(session?.claims.permittedView ?? "/auth/sign-in");
   if (path === "/auth/sign-in") return session ? redirectTo(session.claims.permittedView) : NextResponse.next({ request: { headers: requestHeaders } });
+  // The setup page is reachable after password verification but before the full
+  // workspace session exists. Its API accepts only the short-lived signed setup cookie.
+  if (path === "/btb/admin/security" && !session) return NextResponse.next({ request: { headers: requestHeaders } });
   if (!session) return chooser && path === "/app" ? NextResponse.next({ request: { headers: requestHeaders } }) : redirectTo("/auth/sign-in");
   const { claims } = session;
   if (chooser) return redirectTo(claims.permittedView);

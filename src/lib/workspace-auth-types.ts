@@ -2,13 +2,14 @@
 export const WORKSPACE_COOKIE = "workspace_session";
 export const WORKSPACE_MAX_AGE = 12 * 60 * 60;
 export const INVALID_LOGIN = "Invalid email or password";
+export const MFA_REQUIRED = "Enter the 6-digit code from your authenticator app.";
 export const NO_ACTIVE_WORKSPACE = "No active workspace assigned — contact your manager";
 export const AUTH_SESSION_EVENT = "workspace-session-changed";
 export const AUTH_SESSION_STORAGE = "workspace-session-change";
 
 export const PRINCIPAL_TYPES = ["console", "supabase", "employee"] as const;
 export type PrincipalType = typeof PRINCIPAL_TYPES[number];
-export const AUTH_ROLES = ["staff", "supervisor", "manager", "owner", "multi_location_owner", "corporate", "designer", "admin"] as const;
+export const AUTH_ROLES = ["staff", "supervisor", "manager", "owner", "multi_location_owner", "corporate", "designer", "finance", "admin"] as const;
 export type AuthRole = typeof AUTH_ROLES[number];
 export interface WorkspaceLocation { id: string; name: string; slug: string; address?: string | null }
 export interface AuthPrincipal {

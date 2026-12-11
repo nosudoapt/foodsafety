@@ -3,7 +3,7 @@
 import { Suspense, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Mail } from "lucide-react";
+import { ArrowRight, Lock, Mail } from "lucide-react";
 import {
   AuthShell,
   Alert,
@@ -45,6 +45,8 @@ export default function SignIn() {
     password: false,
   });
   const [loading, setLoading] = useState(false);
+  const [askCode, setAskCode] = useState(false);
+  const [code, setCode] = useState("");
   // A synchronous single-flight flag. `loading` is state and only updates on the
   // next render, so two submits in the same tick (a click plus an Enter, or a
   // double click) would both get through and one late 401 could paint "wrong
@@ -62,7 +64,7 @@ export default function SignIn() {
         : undefined;
   const passwordError =
     touched.password && !password ? "Enter your password." : undefined;
-  const canSubmit = email.trim().length > 0 && password.length > 0 && !emailError;
+  const canSubmit = email.trim().length > 0 && password.length > 0 && !emailError && (!askCode || /^(\d{6}|[A-Za-z0-9_-]{16})$/.test(code.trim()));
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,9 +80,20 @@ export default function SignIn() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(askCode ? { email: email.trim(), password, code: code.trim() } : { email: email.trim(), password }),
       });
-      const data = (await res.json().catch(() => null)) as { permittedView?: string; error?: string } | null;
+      const data = (await res.json().catch(() => null)) as { permittedView?: string; error?: string; mfaRequired?: boolean; mfaSetupRequired?: boolean } | null;
+      if (res.status === 401 && data?.mfaRequired) {
+        if (data.mfaSetupRequired) {
+          signedIn.current = true;
+          setPassword("");
+          router.replace("/btb/admin/security?setup=1");
+          return;
+        }
+        // Password was right; this person has two-step verification turned on.
+        setAskCode(true);
+        return;
+      }
       if (!res.ok) {
         // A missing body is the platform failing (cold start, gateway timeout),
         // not a wrong password — never tell someone their password is wrong
@@ -93,6 +106,7 @@ export default function SignIn() {
       }
       signedIn.current = true;
       setPassword("");
+      setCode("");
       // Keep the spinner up: the cookie is set, the next document is authorized.
       router.replace(safeNextPath(data?.permittedView ?? null));
     } catch {
@@ -137,6 +151,25 @@ export default function SignIn() {
           error={passwordError}
           autoComplete="current-password"
         />
+
+        {askCode && (
+          <Field label="Authenticator or recovery code" icon={<Lock size={15} strokeWidth={1.9} />}>
+            {(props) => (
+              <input
+                {...props}
+                type="text"
+                inputMode="text"
+                maxLength={16}
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^A-Za-z0-9_-]/g, ""))}
+                autoComplete="one-time-code"
+                placeholder="123456"
+                autoFocus
+                required
+              />
+            )}
+          </Field>
+        )}
 
         <div className="row-between">
           <Link href="/auth/reset-password" className="link">

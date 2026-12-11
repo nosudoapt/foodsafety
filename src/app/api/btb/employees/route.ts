@@ -3,6 +3,7 @@ import { btbRoute, BtbApiError, btbEmployeeIsLocationManaged, dbError, EMPLOYEE_
 import { BTB_RESTAURANT, employeeEditableBy, isUuid, isVersion, validateEmployee, type BtbEmployee } from "@/lib/btb-team";
 import { BTB_ACCOUNTS } from "@/lib/btb-auth";
 import { hashEmployeePassword, validEmployeePassword } from "@/lib/btb-passwords";
+import { canGrantRole, canManageUser, type Grant, type GrantRole, type Scope } from "@/lib/auth-grants";
 
 /** The branch chosen on the sign-in cards (or the person's first active one).
  *  A console that entered a branch reads that branch's team, never the group's.
@@ -10,10 +11,30 @@ import { hashEmployeePassword, validEmployeePassword } from "@/lib/btb-passwords
 async function activeLocation(context: BtbApiContext): Promise<string | null> {
   const { identity, access } = context;
   if (identity.console && identity.currentLocationId) return identity.currentLocationId;
+  if (identity.currentLocationId) return identity.currentLocationId;
   if (!identity.employeeId || ["corporate", "owner"].includes(identity.role)) return null;
   const slug = (await cookies()).get("btb_slug")?.value;
   const site = access.locations.find((item) => item.slug === slug) ?? access.locations.find((item) => item.active);
   return site?.id ?? null;
+}
+
+const roleGrant: Partial<Record<string, GrantRole>> = {
+  admin: "super_admin", owner: "owner", corporate: "regional_manager", manager: "branch_manager",
+  supervisor: "supervisor", staff: "staff", designer: "marketing",
+};
+
+function grantsFor(context: BtbApiContext, locationId: string): Grant[] {
+  const { identity, session } = context;
+  if (identity.role === "owner") return [{ role: "owner", scope: { type: "org", id: session.claims.tenantId } }];
+  const role = identity.console ? "super_admin" : roleGrant[identity.role];
+  const allowed = identity.allowedLocationIds ?? session.claims.allowedLocationIds;
+  if (!role || !allowed.includes(locationId)) return [];
+  return [{ role, scope: role === "super_admin" ? { type: "org", id: session.claims.tenantId } : { type: "branch", id: locationId } }];
+}
+
+function targetGrant(role: string, locationId: string): Grant[] {
+  const mapped = roleGrant[role];
+  return mapped ? [{ role: mapped, scope: { type: "branch", id: locationId } }] : [];
 }
 
 export const GET = btbRoute("employees", false, async (context) => {
@@ -35,17 +56,28 @@ export const POST = btbRoute("employees", true, async (context, request) => {
   const { db, identity } = context;
   const locationId = await activeLocation(context);
   const body = await readBody(request);
+  if (body.role === "super_admin" && identity.role !== "owner") {
+    throw new BtbApiError("Only the owner can grant Super Admin.", 403);
+  }
   const error = validateEmployee(body);
   if (error) throw new BtbApiError(error);
   if (!isVersion(body.version) || (body.id != null && !isUuid(body.id))) throw new BtbApiError("Reload this employee record before saving.");
   const role = body.role as BtbEmployee["role"];
-  if (!employeeEditableBy(identity.role, role, identity.console === true)) throw new BtbApiError("Supervisors can manage staff accounts. A manager manages supervisor and manager accounts.", 403);
+  if (!["owner", "corporate"].includes(identity.role) && !employeeEditableBy(identity.role, role, identity.console === true)) throw new BtbApiError("Supervisors can manage staff accounts. A manager manages supervisor and manager accounts.", 403);
+  if (!locationId) throw new BtbApiError("Choose a branch before managing its team.", 403);
+  const actorGrants = grantsFor(context, locationId);
+  const targetScope: Scope = { type: "branch", id: locationId };
+  const hierarchy = { branchRegion: {} };
+  const grantDecision = canGrantRole(actorGrants, roleGrant[role]!, targetScope, hierarchy);
+  if (!grantDecision.ok) throw new BtbApiError(grantDecision.reason, 403);
   let existing: BtbEmployee | null = null;
   if (body.id) {
     const result = await db.from("btb_employees").select(EMPLOYEE_COLUMNS).eq("restaurant_name", BTB_RESTAURANT).eq("id", body.id).maybeSingle();
     dbError(result.error, "The employee record could not be verified.");
     existing = result.data as BtbEmployee | null;
     if (!existing) throw new BtbApiError("This employee could not be found.", 404);
+    const management = canManageUser(actorGrants, targetGrant(existing.role, locationId), hierarchy);
+    if (!management.ok) throw new BtbApiError(management.reason, 403);
     if (locationId) {
       const membership = await db.from("btb_location_access").select("employee_id")
         .eq("location_id", locationId).eq("employee_id", existing.id).maybeSingle();
