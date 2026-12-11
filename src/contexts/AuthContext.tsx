@@ -7,7 +7,6 @@ import {
   ACTIVE_LOCATION_KEY,
   resolveActiveLocation,
   setActiveLocationId,
-  visibleLocations,
   type SiteLocation,
 } from "@/lib/locations";
 
@@ -91,59 +90,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // A profile can resolve even if location data is unavailable. Never turn a
-  // failed membership read into a default-site assignment or a zero count.
+  // The server session is the authority for the profile and allowed locations.
   useEffect(() => {
     let cancelled = false;
-    if (!userId) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 12_000);
     (async () => {
       try {
-        // Two profile reads, not one: a database without profiles.location_id
-        // would fail the whole select and take the role down with it.
-        const [identity, home, sites, memberships] =
-          await Promise.all([
-            supabase.from("profiles").select("role, full_name, restaurant_name").eq("id", userId).abortSignal(controller.signal).maybeSingle(),
-            supabase.from("profiles").select("location_id").eq("id", userId).abortSignal(controller.signal).maybeSingle(),
-            supabase.from("locations").select("id, name, address").order("created_at").abortSignal(controller.signal),
-            supabase.from("location_members").select("location_id").eq("user_id", userId).abortSignal(controller.signal),
-          ]);
+        const response = await fetch("/api/session/context", { cache: "no-store" });
+        const context = await response.json();
         if (cancelled) return;
-
-        const profileRole = identity.error ? null : identity.data;
-        const nextRole = (profileRole?.role as string | undefined) ?? null;
-        const homeId = (home.data?.location_id as string | undefined) ?? null;
-        const locationsError = home.error || sites.error || memberships.error ? "Your locations couldn’t be loaded. Retry to restore site figures." : "";
-        const memberIds = (memberships.data ?? []).map((m: { location_id: string }) => m.location_id);
-        const visible = locationsError || !nextRole ? [] : visibleLocations(nextRole, (sites.data ?? []) as SiteLocation[], memberIds, homeId);
-        const active = resolveActiveLocation(visible, readRememberedLocation(), homeId);
-        setProfile({ key, role: nextRole, displayName: profileRole?.full_name || email?.split("@")[0] || "Your team",
-          restaurantName: profileRole?.restaurant_name || "", locations: visible, locationId: active, locationsError });
+        if (!response.ok || !context.authenticated) throw new Error("Your workspace session could not be verified.");
+        const locations = context.locations as SiteLocation[];
+        const nextRole = context.profile.role as string;
+        const active = resolveActiveLocation(locations, readRememberedLocation(), context.locationId);
+        setProfile({ key, role: nextRole, displayName: context.profile.full_name || email?.split("@")[0] || "Your team",
+          restaurantName: context.profile.restaurant_name || "", locations, locationId: active, locationsError: "" });
         setActiveLocationId(active);
       } catch {
         if (!cancelled) {
-          setProfile({ key, role: null, displayName: "", restaurantName: "", locations: [], locationId: null, locationsError: "Your locations couldn’t be loaded." });
+          setProfile({ key, role: null, displayName: "", restaurantName: "", locations: [], locationId: null, locationsError: "Your workspace could not be loaded." });
           setActiveLocationId(null);
         }
-      } finally {
-        window.clearTimeout(timeout);
       }
     })();
     return () => {
       cancelled = true;
-      controller.abort();
-      window.clearTimeout(timeout);
     };
   }, [key, userId, email]);
 
   const setLocationId = useCallback((id: string) => {
     if (profile?.key !== key || !profile.locations.some((site) => site.id === id)) return;
-    setProfile({ ...profile, locationId: id });
-    setActiveLocationId(id);
+    if (profile.locationId === id) return;
+    void fetch("/api/auth/location", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ locationId: id }) })
+      .then(response => { if (!response.ok) throw new Error("Location change failed"); setProfile({ ...profile, locationId: id }); setActiveLocationId(id); })
+      .catch(() => setProfile({ ...profile, locationsError: "The location could not be changed. Please try again." }));
   }, [profile, key]);
 
-  const current = user && profile?.key === key ? profile : null;
+  const current = profile?.key === key ? profile : null;
   const profileLoading = !!user && !current;
 
   return (
