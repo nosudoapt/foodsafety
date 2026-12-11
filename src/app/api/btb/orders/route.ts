@@ -5,6 +5,7 @@ import { canViewEditLog, diffSheet, recordEdits } from "@/lib/btb-edit-log";
 import { BTB_RESTAURANT, attributionName, btbToday, isIsoDate, isUuid, isVersion } from "@/lib/btb-team";
 import { validOrderLines } from "@/lib/btb-operations";
 import { BROOKS_ORDER_GUIDE } from "@/lib/brooks-order-guide";
+import { expiredMoreThan24Hours } from "@/lib/expiry-radar";
 
 const COLUMNS = "id,order_date,lines,version,saved_by_name,saved_at";
 export const GET = btbRoute("order_sheet", false, async (context, request) => {
@@ -76,6 +77,19 @@ export const POST = btbRoute("order_sheet", true, async (context, request) => {
   const previous = await withLocation(db.from("btb_order_sheets").select("lines")
     .eq("restaurant_name", BTB_RESTAURANT).eq("order_date", body.date), location).maybeSingle();
   dbError(previous.error, "The saved order could not be read before saving.");
+  // Let a team finish an existing order sheet, but stop creating a new purchase
+  // order when a branch has had a red expiry for more than the grace period.
+  if (location && !previous.data) {
+    const cutoff = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    const [documents, licences] = await Promise.all([
+      db.from("compliance_documents").select("expiry_date").eq("location_id", location.id).lte("expiry_date", cutoff),
+      db.from("btb_staff_licences").select("expiry_date").eq("location_id", location.id).lte("expiry_date", cutoff),
+    ]);
+    if (documents.error) throw new BtbApiError("Compliance could not be verified before creating this order.", 503, documents.error);
+    if (licences.error) throw new BtbApiError("Staff certification could not be verified before creating this order.", 503, licences.error);
+    const softLocked = [...(documents.data ?? []), ...(licences.data ?? [])].some(row => !!row.expiry_date && expiredMoreThan24Hours(row.expiry_date));
+    if (softLocked) throw new BtbApiError("This location has an expired compliance item over 24 hours old. New purchase orders are paused until it is resolved.", 423);
+  }
   const result = await db.rpc("btb_save_order_scoped", {
     p_date: body.date, p_lines: lines, p_version: body.version,
     p_employee_id: identity.employeeId, p_actor: attributionName(identity), p_location: location?.id ?? null,
