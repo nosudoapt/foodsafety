@@ -18,7 +18,13 @@ test("both endpoints resolve the branch from the session, never from the body", 
     assert.match(source, /withLocation\(/, `${route} must scope every query with withLocation`);
     assert.match(source, /locationColumn\(location\)/, `${route} must stamp writes with the session's branch`);
     assert.ok(!/location_id:\s*(body|request|req)\b/.test(source), `${route} trusts a client-supplied branch`);
-    assert.ok(!source.includes('.is("location_id", null)'), `${route} must not hard-code the unowned tenant`);
+    if (route === CASH_OUT) {
+      assert.match(source, /if \(!location && context\.identity\.employeeId\)/, "only a legacy shared tablet may use unowned rows");
+      assert.match(source, /function cashOutScope<Q>\(query: Q, location: BtbLocationContext \| null\): Q/);
+      assert.match(source, /\.is\("location_id", null\)/, "legacy shared rows remain explicitly scoped");
+    } else {
+      assert.ok(!source.includes('.is("location_id", null)'), `${route} must not query unowned rows`);
+    }
   }
 });
 
@@ -27,8 +33,10 @@ test("a session without a branch is refused: there is no shared/unowned tenant",
     const source = read(route);
     assert.match(source, /if \(!location && context\.identity\.employeeId\)/);
     assert.match(source, /Ask your manager to assign one/, `${route} must fail closed for an unassigned employee`);
-    // No handler may fall back to rows with no location.
-    assert.ok(!source.includes('.is("location_id", null)'));
+    // Cash Out retains the explicitly supported legacy shared tablet; employee
+    // sessions without a branch are still rejected before that path.
+    if (route === CASH_OUT) assert.match(source, /if \(!location && context\.identity\.employeeId\)/);
+    else assert.ok(!source.includes('.is("location_id", null)'));
   }
   // The filter helper itself refuses to run without a branch.
   const context = read("src/lib/btb-location-context.ts");
@@ -37,11 +45,13 @@ test("a session without a branch is refused: there is no shared/unowned tenant",
   assert.match(context, /return filter\.eq\("location_id", location\.id\)/);
 });
 
-test("reads and writes are gated on the feature matrix, so cash-out stays manager-only", () => {
+test("cash-out drafts are available to staff; manager review remains server-enforced", () => {
   assert.match(read(CLEANING), /btbRoute\("cleaning_schedule", false/);
   assert.match(read(CLEANING), /btbRoute\("cleaning_schedule", true/);
   assert.match(read(CASH_OUT), /btbRoute\("cash_out", false/);
-  assert.match(read(CASH_OUT), /btbRoute\("cash_out", true/);
+  assert.match(read(CASH_OUT), /btbRoute\("cash_out", false/);
+  assert.match(read(CASH_OUT), /Only a manager can review cash-outs/);
+  assert.match(read(CASH_OUT), /Submitted cash-outs are locked/);
   // Authentication is the one verified workspace session, not a BTB cookie.
   const auth = read("src/lib/workspace-auth-server.ts");
   assert.match(auth, /throw new BtbApiError\("Please sign in to continue\.", 401\)/);
@@ -49,10 +59,10 @@ test("reads and writes are gated on the feature matrix, so cash-out stays manage
   assert.match(api, /const session = options\?\.session \?\? await requireWorkspaceSession\(\)/);
   assert.match(api, /throw new BtbApiError\("Your role cannot make this change\.", 403\)/);
   assert.ok(!api.includes("BTB_COOKIE"), "btb-api must not read the retired BTB cookie");
-  // And the matrix itself: staff may read the till but never write it.
+  // Shift staff can prepare and submit; the API separately gates approval.
   assert.equal(btbCanView("cash_out", "staff"), true);
-  assert.equal(btbCanEdit("cash_out", "staff"), false);
-  assert.equal(btbCanEdit("cash_out", "supervisor"), false);
+  assert.equal(btbCanEdit("cash_out", "staff"), true);
+  assert.equal(btbCanEdit("cash_out", "supervisor"), true);
   assert.equal(btbCanEdit("cash_out", "manager"), true);
   assert.equal(btbCanEdit("cleaning_schedule", "staff"), true);
   assert.equal(btbCanEdit("cleaning_schedule", "corporate"), false);
@@ -66,13 +76,17 @@ test("the actor is stamped from the signed-in identity, not typed", () => {
   }
 });
 
-test("one row per task per week and one till count per branch per day", () => {
+test("one row per task per week and one cash count per branch, till, date and shift", () => {
   const sql = read("supabase/schema-btb-cleaning-cashout-server.sql");
   assert.match(sql, /CREATE UNIQUE INDEX IF NOT EXISTS cleaning_logs_branch_week_task\s+ON public\.cleaning_logs\(location_id, week_start, task_name\)/);
   assert.match(sql, /CREATE UNIQUE INDEX IF NOT EXISTS cash_outs_branch_date\s+ON public\.cash_outs\(location_id, count_date\)/);
-  // Duplicates are collapsed before the indexes go on, so no history is lost.
+  const reconciliation = read("supabase/schema-cash-out-reconciliation.sql");
+  assert.match(reconciliation, /DROP INDEX IF EXISTS public\.cash_outs_branch_date/);
+  assert.match(reconciliation, /CREATE UNIQUE INDEX IF NOT EXISTS cash_outs_branch_till_date\s+ON public\.cash_outs\(location_id, count_date, till_id, cash_type\)/);
+  assert.match(reconciliation, /CREATE UNIQUE INDEX IF NOT EXISTS cash_outs_legacy_till_date/);
+  // Step 66 preserves old rows and extends the original uniqueness safely.
+  assert.doesNotMatch(reconciliation, /DELETE FROM public\.cash_outs a/);
   assert.match(sql, /DELETE FROM public\.cleaning_logs a/);
-  assert.match(sql, /DELETE FROM public\.cash_outs a/);
 });
 
 test("the browser loses every write grant on the four operational tables", () => {

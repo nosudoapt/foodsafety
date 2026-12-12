@@ -7,8 +7,16 @@ import { Badge, Button, Card, Input, PageHeader } from "@/components/ui";
 import { fetchJson } from "@/lib/fetch-json";
 import { jsonRequest } from "@/components/btb/Feedback";
 import {
+  CASH_DENOMINATIONS,
   CASH_OUT_RETENTION_DAYS,
   cleanStaffMeals,
+  commentRequired,
+  countedCash,
+  expectedCash,
+  isoDay,
+  overOrShort,
+  safeCashOut,
+  shortageStatus,
   cleanWastage,
   isEmptyDraft,
   parseStaffMeals,
@@ -23,8 +31,9 @@ import {
 } from "@/lib/cash-out";
 import { compressImage, uploadToSupabase } from "@/lib/files";
 import { parsePhotoList, photoSrc, removePhotos } from "@/lib/photos";
+import { useBtbWorkspace } from "@/contexts/BtbWorkspaceContext";
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => isoDay(new Date());
 
 /** Numeric columns arrive as strings from PostgREST; the maths wants numbers. */
 const normalise = (r: CashOutRow): CashOutRow => ({
@@ -56,8 +65,13 @@ export default function CashOutPage() {
 }
 
 function CashOut({ readOnly }: { readOnly: boolean }) {
+  const { identity } = useBtbWorkspace();
+  const manager = identity?.role === "manager" || identity?.console === true;
+  const [currentRow, setCurrentRow] = useState<CashOutRow | null>(null);
   const [tab, setTab] = useState<"today" | "history">("today");
   const [date, setDate] = useState(today);
+  const [tillId, setTillId] = useState("main");
+  const [cashType, setCashType] = useState<"end_of_day" | "shift_changeover">("end_of_day");
   const [form, setForm] = useState({
     till_amount: "",
     cash_sale: "",
@@ -72,6 +86,9 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
     open_tickets: "",
   });
   const [history, setHistory] = useState<CashOutRow[]>([]);
+  const [historyOffset, setHistoryOffset] = useState(0);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -83,19 +100,33 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   // the cash maths. Blank rows are simply ignored when saving.
   const [wastage, setWastage] = useState([{ item_name: "", quantity: "" }]);
   const [staffMeals, setStaffMeals] = useState([{ staff_name: "", item: "", quantity: "" }]);
+  // till count by bill and coin, float, drivers, open ticket, notes.
+  const [counts, setCounts] = useState<Record<string, string>>({});
+  const [countsTouched, setCountsTouched] = useState(false);
+  const [legacyCount, setLegacyCount] = useState(false);
+  const [floatAmount, setFloatAmount] = useState("");
+  const [drivers, setDrivers] = useState([{ name: "", fee: "", tip: "" }]);
+  const [openTicketAnswer, setOpenTicketAnswer] = useState<"" | "yes" | "no">("");
+  const [openTicketDetails, setOpenTicketDetails] = useState("");
+  const [comment, setComment] = useState("");
+  const [handoverNote, setHandoverNote] = useState("");
 
   // Attribution is stamped by the server from the signed-in session — the page
   // never sends a name, and never talks to a table directly.
 
-  const loadHistory = async () => {
+  const loadHistory = async (offset = 0, append = false) => {
+    setHistoryLoading(true);
     try {
-      const { rows } = await fetchJson<{ rows: CashOutRow[] }>("/api/btb/cash-out?history=1");
-      setHistory((rows ?? []).map(normalise));
+      const result = await fetchJson<{ rows: CashOutRow[]; hasMore: boolean }>(`/api/btb/cash-out?history=1&offset=${offset}`);
+      const rows = (result.rows ?? []).map(normalise);
+      setHistory((previous) => append ? [...previous, ...rows] : rows);
+      setHistoryHasMore(result.hasMore);
+      setHistoryOffset(offset + rows.length);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't load history. Please retry.");
     } finally {
-      setLoading(false);
+      setHistoryLoading(false);
     }
   };
 
@@ -106,8 +137,9 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
       setLoading(true);
       try {
         const { row } = await fetchJson<{ row: CashOutRow | null }>(
-          `/api/btb/cash-out?date=${encodeURIComponent(date)}`);
+          `/api/btb/cash-out?date=${encodeURIComponent(date)}&till=${encodeURIComponent(tillId)}&cash_type=${cashType}`);
         if (cancelled) return;
+        setCurrentRow(row);
         setForm(
           row
             ? {
@@ -130,11 +162,23 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
         const savedMeals = parseStaffMeals(row?.staff_meals);
         setWastage(savedWastage.length ? savedWastage.map((line) => ({ item_name: line.item_name, quantity: String(line.quantity) })) : [{ item_name: "", quantity: "" }]);
         setStaffMeals(savedMeals.length ? savedMeals.map((line) => ({ staff_name: line.staff_name, item: line.item, quantity: String(line.quantity) })) : [{ staff_name: "", item: "", quantity: "" }]);
+        const savedCounts = (row?.counts ?? {}) as Record<string, number>;
+        const hasBreakdown = !!row && Object.keys(savedCounts).length > 0;
+        setCountsTouched(hasBreakdown);
+        setLegacyCount(!!row && !hasBreakdown);
+        setCounts(Object.fromEntries(CASH_DENOMINATIONS.map((d) => [d.key, savedCounts[d.key] == null ? "" : String(savedCounts[d.key])] )));
+        setFloatAmount(row ? String(Number(row.float_amount) || 0) : "");
+        const savedDrivers = (row?.drivers ?? []) as { name: string; fee: number; tip: number }[];
+        setDrivers(savedDrivers.length ? savedDrivers.map((d) => ({ name: d.name, fee: String(d.fee), tip: String(d.tip) })) : [{ name: "", fee: "", tip: "" }]);
+        setOpenTicketAnswer((row?.open_ticket_answer as "yes" | "no" | null) ?? "");
+        setOpenTicketDetails(row?.open_ticket_details ?? "");
+        setComment(row?.comment ?? "");
+        setHandoverNote(row?.handover_note ?? "");
         setError(null);
         setSavedAt(null);
         setLoading(false);
         // History rides along with the day that just loaded (same effect, async).
-        void loadHistory();
+        void loadHistory(0, false);
       } catch (e) {
         if (cancelled) return;
         setError(e instanceof Error ? e.message : "Couldn't load this day. Please retry.");
@@ -144,39 +188,99 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [date]);
+  }, [date, tillId, cashType]);
 
-  const draft = toDraft({ count_date: date, ...form });
+  // A saved day may carry only fee/tip totals from before driver names were
+  // recorded; keep those unless the driver list has named rows.
+  const hasNamedDrivers = drivers.some((d) => d.name.trim());
+  const driverFeeTotal = hasNamedDrivers
+    ? drivers.reduce((s, d) => s + (Number(d.fee) || 0), 0)
+    : Number(form.delivery_fees) || 0;
+  const driverTipTotal = hasNamedDrivers
+    ? drivers.reduce((s, d) => s + (Number(d.tip) || 0), 0)
+    : Number(form.driver_tips) || 0;
+  const countedNum = countsTouched ? countedCash(counts) : Number(form.till_amount) || 0;
+  const draft = toDraft({ count_date: date, ...form, till_amount: countedNum, delivery_fees: driverFeeTotal, driver_tips: driverTipTotal });
+  const floatNum = Number(floatAmount) || 0;
+  const safeOutNum = safeCashOut(draft.cash_sale, draft.delivery_fees, draft.driver_tips, draft.local_purchase);
+  const expectedNum = expectedCash(floatNum, safeOutNum);
+  const diffNum = overOrShort(countedNum, expectedNum);
+  const shortTone = shortageStatus(diffNum);
 
-  const save = async () => {
-    if (readOnly || saving) return;
-    if (isEmptyDraft(draft) && !cleanWastage(wastage).length && !cleanStaffMeals(staffMeals).length) {
-      setError("Nothing to save — fill in at least one amount, wastage line or staff meal first.");
-      return;
+  const save = async (): Promise<boolean> => {
+    if (readOnly || saving) return false;
+    if (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? "")) {
+      setError("This cash-out is locked after submission.");
+      return false;
+    }
+    if (!countsTouched && !legacyCount) {
+      setError("Enter the bills and coins counted in the till before saving.");
+      return false;
+    }
+    // the open-ticket question cannot be left blank; "yes" needs the
+    // ticket number and reason before the day can be saved.
+    if (!openTicketAnswer) {
+      setError("Answer whether there is any open ticket (Yes or No) before saving.");
+      return false;
+    }
+    if (openTicketAnswer === "yes" && !openTicketDetails.trim()) {
+      setError("Enter the open ticket number and the reason.");
+      return false;
+    }
+    // a shortage or overage beyond the $2 limit needs a comment.
+    if (commentRequired(diffNum) && !comment.trim()) {
+      setError(`The till is ${diffNum >= 0 ? "over" : "short"} by more than $2. Add a comment explaining why.`);
+      return false;
+    }
+    if (isEmptyDraft(draft) && countedNum === 0 && !cleanWastage(wastage).length && !cleanStaffMeals(staffMeals).length) {
+      setError("Nothing to save — fill in at least one amount, the till count, wastage or a staff meal first.");
+      return false;
     }
     setSaving(true);
     setError(null);
 
     try {
-      // One POST per day: the server rewrites the branch's row for that date
-      // and stamps who saved it, so there is no delete-then-insert window.
+      // The server atomically saves one row per date, till and shift type.
       const { row } = await fetchJson<{ row: CashOutRow }>("/api/btb/cash-out", jsonRequest({
         ...draft,
+        till_id: tillId,
         local_receipts: receipts,
         wastage: cleanWastage(wastage),
         staff_meals: cleanStaffMeals(staffMeals),
+        cash_type: cashType,
+        float_amount: floatNum,
+        counts: countsTouched ? Object.fromEntries(CASH_DENOMINATIONS.map((d) => [d.key, Math.floor(Number(counts[d.key]) || 0)])) : undefined,
+        drivers: drivers.filter((d) => d.name.trim()).map((d) => ({ name: d.name.trim(), fee: Number(d.fee) || 0, tip: Number(d.tip) || 0 })),
+        open_ticket_answer: openTicketAnswer || null,
+        open_ticket_details: openTicketDetails,
+        comment,
+        handover_note: handoverNote,
       }));
       // Apply the saved row to local state — no full-page reload.
       const saved = normalise(row);
-      setHistory((prev) => [saved, ...prev.filter((r) => r.count_date !== saved.count_date)]
-        .sort((a, b) => (a.count_date < b.count_date ? 1 : -1)));
+      setCurrentRow(saved);
+      setHistory((prev) => [saved, ...prev.filter((r) => !(r.count_date === saved.count_date && r.till_id === saved.till_id && r.cash_type === saved.cash_type))]
+        .sort((a, b) => b.count_date.localeCompare(a.count_date) || (a.till_id ?? "main").localeCompare(b.till_id ?? "main")));
+      setLegacyCount(!countsTouched && !!saved);
       setSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       setError(null);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save this count. Your entries are still here.");
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const transition = async (workflow_action: string, reason = "") => {
+    setSaving(true); setError(null);
+    try {
+      const { row } = await fetchJson<{ row: CashOutRow }>("/api/btb/cash-out", jsonRequest({ count_date: date, till_id: tillId, cash_type: cashType, workflow_action, reason }));
+      setCurrentRow(row);
+      setHistory((rows) => [row, ...rows.filter((r) => r.id !== row.id)]);
+    } catch (e) { setError(e instanceof Error ? e.message : "The cash-out status could not be changed."); }
+    finally { setSaving(false); }
   };
 
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,7 +291,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   // Receipt photos for the local purchase — compressed on-device, one object
   // per shot under receipts/{date}/ so several angles fit.
   const addReceipts = async (files: FileList | null) => {
-    if (!files?.length || readOnly || uploading) return;
+    if (!files?.length || readOnly || uploading || (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))) return;
     setUploading(true);
     setError(null);
     try {
@@ -207,7 +311,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   };
 
   const dropReceipt = async (path: string) => {
-    if (readOnly) return;
+    if (readOnly || (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))) return;
     setReceipts((r) => r.filter((p) => p !== path));
     setSavedAt(null);
     try {
@@ -221,10 +325,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   const cutoff = retentionCutoff(today());
 
   const FIELDS: { key: keyof typeof form; label: string; hint?: string; step?: string }[] = [
-    { key: "till_amount", label: "Till Amount", hint: "counted in the drawer" },
     { key: "cash_sale", label: "Cash Sale" },
-    { key: "delivery_fees", label: "Delivery Fees" },
-    { key: "driver_tips", label: "Driver Tips" },
     { key: "cash_out", label: "Cash Out", hint: "handed over" },
     { key: "safe_drop", label: "Safe", hint: "dropped" },
     { key: "local_purchase", label: "Local Purchase", hint: "paid out of the drawer" },
@@ -238,11 +339,107 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
     <div>
       <PageHeader
         title="Cash Out"
-        subtitle={`End-of-day till count · history kept ${CASH_OUT_RETENTION_DAYS} days`}
+        subtitle={`Till reconciliation · ${CASH_OUT_RETENTION_DAYS}-day history`}
         action={savedAt ? <Badge accent="green">Saved {savedAt}</Badge> : undefined}
       />
 
+      <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
+        <div><strong>Workflow: {currentRow?.workflow_status ?? "draft"}</strong><p className="text-sm text-slate-600">{currentRow?.review_note || (currentRow?.submitted_at ? `Submitted by ${currentRow.submitted_by ?? "staff"} · ${new Date(currentRow.submitted_at).toLocaleString()}` : "Complete the count, then submit it to lock the record for review.")}</p></div>
+        <div className="flex flex-wrap gap-2">
+          {!readOnly && (!currentRow?.workflow_status || ["draft", "returned"].includes(currentRow.workflow_status)) && <Button disabled={saving || loading} variant="soft" onClick={() => void save()}>Save draft</Button>}
+          {!readOnly && (!currentRow?.workflow_status || ["draft", "returned"].includes(currentRow.workflow_status)) && <Button disabled={saving || loading} accent="red" onClick={async () => { if (await save()) await transition("submit"); }}>Submit & lock</Button>}
+          {!manager && currentRow?.workflow_status === "submitted" && <Button disabled={saving} variant="soft" onClick={() => void transition("accept")}>Accept handover</Button>}
+          {manager && ["submitted", "accepted"].includes(currentRow?.workflow_status ?? "") && <><Button disabled={saving} variant="soft" onClick={() => void transition("approve")}>Approve</Button><Button disabled={saving} variant="soft" onClick={() => { const reason = window.prompt("Reason for returning this cash-out for correction:"); if (reason?.trim()) void transition("return", reason); }}>Return with reason</Button></>}
+        </div>
+      </Card>
+
+      <Card className="mb-6 p-5">
+        <h2 className="mb-4 text-base font-semibold">Till count (Canadian bills and coins)</h2>
+        <div className="mb-4 flex flex-wrap gap-4">
+          <label className="text-sm">
+            <span className="mb-1 block text-xs font-medium text-slate-500">Till ID</span>
+            <Input value={tillId} maxLength={40} disabled={loading} onChange={(e) => setTillId(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40) || "main")} className="w-40" />
+          </label>
+          <label className="text-sm">
+            <span className="mb-1 block text-xs font-medium text-slate-500">Count type</span>
+            <select aria-label="Count type" value={cashType} disabled={loading} onChange={(e) => setCashType(e.target.value as typeof cashType)} className="h-10 rounded-lg border border-slate-300 bg-white px-3">
+              <option value="end_of_day">End of day</option>
+              <option value="shift_changeover">Shift changeover</option>
+            </select>
+          </label>
+        </div>
+        {legacyCount && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">This older count has no bill/coin breakdown. Enter counts to update it, or leave them unchanged to preserve its recorded total.</p>}
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 md:grid-cols-5">
+          {CASH_DENOMINATIONS.map((d) => (
+            <label key={d.key} className="flex flex-col gap-1 text-sm text-slate-700">
+              <span className="font-medium">{d.label}</span>
+              <Input type="number" min={0} step={1} inputMode="numeric" value={counts[d.key] ?? ""} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+                onChange={(e) => { setSavedAt(null); setCountsTouched(true); setCounts((c) => ({ ...c, [d.key]: e.target.value })); }} />
+            </label>
+          ))}
+        </div>
+        <label className="mt-4 flex max-w-xs flex-col gap-1 text-sm text-slate-700">
+          <span className="font-medium">Float (stays in till)</span>
+          <Input type="number" min={0} step="0.01" inputMode="decimal" value={floatAmount} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+            onChange={(e) => { setSavedAt(null); setFloatAmount(e.target.value); }} />
+        </label>
+        <div className="mt-5 grid gap-2 border-t border-slate-200 pt-4 text-sm">
+          <div className="flex justify-between"><span>Counted cash</span><b>${countedNum.toFixed(2)}</b></div>
+          <div className="flex justify-between"><span>Cash out to safe <span className="text-slate-500">(sales − driver fees − tips − cash purchases)</span></span><b>${safeOutNum.toFixed(2)}</b></div>
+          <div className="flex justify-between"><span>Expected cash <span className="text-slate-500">(float + cash out to safe)</span></span><b>${expectedNum.toFixed(2)}</b></div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="font-medium">Over / short</span>
+            <span className="flex items-center gap-2">
+              <b>{diffNum >= 0 ? "+" : ""}${diffNum.toFixed(2)}</b>
+              <Badge accent={shortTone === "green" ? "green" : shortTone === "yellow" ? "amber" : "red"}>
+                {shortTone === "green" ? "✓ Balanced" : shortTone === "yellow" ? "⚠ Within $2" : "✕ Over $2"}
+              </Badge>
+            </span>
+          </div>
+          {commentRequired(diffNum) && <p className="text-red-700">A comment is required: more than $2 over or short.</p>}
+        </div>
+      </Card>
+
+      <Card className="mb-6 p-5">
+        <h2 className="mb-4 text-base font-semibold">Drivers</h2>
+        <div className="grid gap-2">
+          {drivers.map((d, i) => (
+            <div key={i} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Input placeholder="Driver name" aria-label="Driver name" value={d.name} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+                onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, name: e.target.value } : r))} />
+              <Input placeholder="Fee $" aria-label="Driver fee" type="number" min={0} step="0.01" inputMode="decimal" value={d.fee} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+                onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, fee: e.target.value } : r))} />
+              <Input placeholder="Tip $" aria-label="Driver tip" type="number" min={0} step="0.01" inputMode="decimal" value={d.tip} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+                onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, tip: e.target.value } : r))} />
+            </div>
+          ))}
+        </div>
+        {!readOnly && (
+          <div className="mt-3">
+            <Button variant="soft" onClick={() => setDrivers((rows) => [...rows, { name: "", fee: "", tip: "" }])}>+ Add driver</Button>
+          </div>
+        )}
+      </Card>
+
+      <Card className="mb-6 p-5">
+        <h2 className="mb-4 text-base font-semibold">Open tickets, comment and handover</h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-sm font-medium text-slate-700">Is there any open ticket?</span>
+          <Button variant={openTicketAnswer === "yes" ? "solid" : "soft"} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onClick={() => setOpenTicketAnswer("yes")}>Yes</Button>
+          <Button variant={openTicketAnswer === "no" ? "solid" : "soft"} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onClick={() => setOpenTicketAnswer("no")}>No</Button>
+        </div>
+        {openTicketAnswer === "yes" && (
+          <Input className="mt-3" placeholder="How many, ticket/order number, reason (required)" value={openTicketDetails} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
+            onChange={(e) => setOpenTicketDetails(e.target.value)} />
+        )}
+        <div className="mt-4 grid gap-3">
+          <Input placeholder="Comment (explain any shortage)" value={comment} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onChange={(e) => setComment(e.target.value)} />
+          <Input placeholder="Handover note for the next shift" value={handoverNote} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onChange={(e) => setHandoverNote(e.target.value)} />
+        </div>
+      </Card>
+
       <div className="flex gap-2 mb-6">
+
         <Button accent="red" variant={tab === "today" ? "solid" : "soft"} onClick={() => setTab("today")}>
           Today&apos;s Count
         </Button>
@@ -254,7 +451,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
             loadHistory();
           }}
         >
-          History (30 days)
+          History ({CASH_OUT_RETENTION_DAYS} days)
         </Button>
       </div>
 
@@ -284,7 +481,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
                   title={f.hint}
                   value={form[f.key]}
                   onChange={set(f.key)}
-                  readOnly={readOnly}
+                  readOnly={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                   disabled={loading}
                 />
               </label>
@@ -394,6 +591,8 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
               <thead>
                 <tr className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
                   <th className="text-left px-4 py-2 font-bold">Date</th>
+                  <th className="text-left px-3 py-2 font-bold">Till ID</th>
+                  <th className="text-left px-3 py-2 font-bold">Type</th>
                   <th className="text-right px-3 py-2 font-bold">Till</th>
                   <th className="text-right px-3 py-2 font-bold">Sale</th>
                   <th className="text-right px-3 py-2 font-bold">Fees</th>
@@ -412,13 +611,13 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={14} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={16} className="px-4 py-8 text-center text-slate-400">
                       Loading…
                     </td>
                   </tr>
                 ) : history.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={16} className="px-4 py-8 text-center text-slate-400">
                       No cash-outs since {cutoff}
                     </td>
                   </tr>
@@ -433,6 +632,8 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
                           </span>
                         )}
                       </td>
+                      <td className="px-3 py-2">{r.till_id ?? "main"}</td>
+                      <td className="px-3 py-2">{r.cash_type === "shift_changeover" ? "Changeover" : "End of day"}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{r.till_amount.toFixed(2)}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{r.cash_sale.toFixed(2)}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{r.delivery_fees.toFixed(2)}</td>
@@ -453,7 +654,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
               {!loading && history.length > 0 && (
                 <tfoot>
                   <tr className="bg-slate-50 font-bold text-slate-900">
-                    <td className="px-4 py-2">Totals ({history.length} days)</td>
+                    <td className="px-4 py-2">Totals ({history.length} till counts)</td>
                     <td className="px-3 py-2 text-right tabular-nums">{windowTotals.till_amount.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{windowTotals.cash_sale.toFixed(2)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{windowTotals.delivery_fees.toFixed(2)}</td>
@@ -474,6 +675,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
               )}
             </table>
           </div>
+          {historyHasMore && <div className="border-t border-slate-100 p-3 text-center"><Button variant="soft" disabled={historyLoading} onClick={() => loadHistory(historyOffset, true)}>{historyLoading ? "Loading…" : "Load older counts"}</Button></div>}
         </Card>
       )}
     </div>

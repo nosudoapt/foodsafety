@@ -314,6 +314,21 @@
       "step": 65,
       "file": "schema-btb-invite-idempotent.sql",
       "description": "Inviting is idempotent by normalised email: retrying after a timeout reuses the existing employee even if the typed name differs, while a role mismatch still refuses. Concurrent retries serialise on the email, so one live invitation and one person result."
+    },
+    {
+      "step": 66,
+      "file": "schema-cash-out-reconciliation.sql",
+      "description": "Adds bill/coin counts, till and shift keys and two-year retention with server-only cash-out access. A count is unique per branch/till/shift type/day; existing records are preserved."
+    },
+    {
+      "step": 67,
+      "file": "schema-cash-out-workflow.sql",
+      "description": "Locks submitted till counts, supports incoming-staff acceptance and manager review, and keeps an immutable audit snapshot for each workflow transition."
+    },
+    {
+      "step": 68,
+      "file": "schema-cash-out-role-grants.sql",
+      "description": "Allows staff and supervisors to complete shift cash-outs while manager review remains server-gated."
     }
   ]
 }

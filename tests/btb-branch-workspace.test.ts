@@ -20,8 +20,8 @@ test("a console inside a branch writes the operational tools the owner cannot", 
   assert.equal(btbCanEdit("compliance", "owner", true), true);
   // Nobody else gains anything: the flag rides on the verified session, and the
   // matrix is unchanged for every real store role.
-  assert.equal(btbCanEdit("cash_out", "staff"), false);
-  assert.equal(btbCanEdit("cash_out", "supervisor"), false);
+  assert.equal(btbCanEdit("cash_out", "staff"), true, "staff can complete their shift cash-out");
+  assert.equal(btbCanEdit("cash_out", "supervisor"), true, "supervisors can complete their shift cash-out");
   assert.equal(btbCanEdit("month_end_inventory", "supervisor"), false);
 });
 

@@ -72,7 +72,7 @@ are idempotent (safe to re-run).
 | 13 | `schema-prep-sheet.sql` | `prep_counts.pull` — the Freezer pull & Dairy column of the new Daily Prep Sheet. Run last: until it's run the sheet still reads, but Save refuses with a message naming this file. |
 | 14 | `schema-marketing-fields.sql` | `marketing_promotions.category` / `size` / `person_name` / `location_id` — the promotion form's category, size, person and target site. Needs `locations` from #11; until it's run the marketing board hides those four inputs. |
 | 15 | `schema-vault-categories.sql` | Widens `login_vault.category` to the Login Vault's flat category list (Debit machine, Internet, MYR POS, Bank login, Uber …) while keeping every legacy bucket readable. Keep in sync with [`src/lib/vault-categories.ts`](../src/lib/vault-categories.ts). |
-| 16 | `schema-cash-out.sql` | `cash_outs` — end-of-day till reconciliation (till, cash sale, delivery fees, tips, cash-out, safe drop) with a 30-day retention purge (`purge_cash_outs()`). |
+| 16 | `schema-cash-out.sql` | `cash_outs` — end-of-day till reconciliation (till, cash sale, delivery fees, tips, cash-out, safe drop) with an initial 30-day retention purge (`purge_cash_outs()`), extended to two years by step 66. |
 | 17 | `schema-staff-schedule.sql` | `staff_members` + `staff_shifts` — weekly roster calendar (90-day retention on shifts via `purge_staff_schedule()`). Needs `locations` from #11. |
 | 18 | `schema-tax-dates.sql` | `corporate_dates` — filing deadlines, payroll remittances, licences and renewals with optional monthly/quarterly/annual recurrence. `location_id IS NULL` = company-wide. Kept forever (a purged deadline would silently vanish from next year's view). |
 | 19 | `schema-training.sql` | `training_topics` + `training_sections` — the SOP/onboarding guide (sections are plain text: paragraphs + `- ` checklist lines, `published` hides drafts from staff). Kept forever. |
@@ -120,6 +120,7 @@ are idempotent (safe to re-run).
 | 63 | `schema-btb-remove-membership.sql` | Remove-from-location works: the scoped-row guard accepts rows of any branch a console administers (not only its pinned one), and the employee target check accepts a person whose last membership was just deleted instead of demanding the membership it is removing. |
 | 64 | `schema-btb-remove-revokes-sessions.sql` | Blocking a person, or removing their last membership, now revokes their durable `workspace_auth_sessions` rows as well as bumping the principal version, so no usable session survives a disabled account. |
 | 65 | `schema-btb-invite-idempotent.sql` | Inviting is idempotent by normalised email: retrying after a timeout reuses the existing employee even if the typed name differs, while a role mismatch still refuses. Concurrent retries serialise on the email, so one person and one live invitation result. |
+| 66 | `schema-cash-out-reconciliation.sql` | Adds bill/coin counts, till and shift keys and two-year retention with server-only cash-out access. A count is unique per branch/till/shift type/day; existing records are preserved. |
 
 
 ## Role set — single source of truth
@@ -160,3 +161,5 @@ still decrypt — `decryptSecret` passes legacy plaintext through unchanged.
 
 Server-side route enforcement for `/admin/*` lives in
 [`src/proxy.ts`](../src/proxy.ts) and mirrors these tiers.
+| 67 | `schema-cash-out-workflow.sql` | Locks submitted till counts, supports incoming-staff acceptance and manager review, and keeps an immutable audit snapshot for each workflow transition. |
+| 68 | `schema-cash-out-role-grants.sql` | Allows staff and supervisors to complete shift cash-outs while manager review remains server-gated. |

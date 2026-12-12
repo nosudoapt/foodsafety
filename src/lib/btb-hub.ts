@@ -57,7 +57,7 @@ export const BTB_CARDS: readonly BtbCard[] = [
   { href: "/btb/demo/tax-dates", title: "Tax & Renewal Dates", desc: "GST/PST returns, registry renewals, year-end filings — one list.", iconKey: "clipboard", accent: "amber", feature: "tax_dates", hub: false },
   { href: "/btb/demo/staff-schedule", title: "Staff Schedule", desc: "Weekly shifts with named opening and closing staff.", iconKey: "idCard", accent: "purple", feature: "staff_schedule" },
   { href: "/btb/demo/employees", title: "Employees", desc: "Individual logins, phone numbers, emails and team records.", iconKey: "idCard", accent: "purple", feature: "employees" },
-  { href: "/btb/demo/cash-out", title: "Cash Out", desc: "End-of-day till count, safe drop & 30-day history.", iconKey: "calculator", accent: "green", feature: "cash_out" },
+  { href: "/btb/demo/cash-out", title: "Cash Out", desc: "Till reconciliation, safe drop & 730-day history.", iconKey: "calculator", accent: "green", feature: "cash_out" },
   { href: "/btb/demo/order-sheet", title: "Order Sheet", desc: "PAR, on-hand counts, previous orders and a permanent order history.", iconKey: "clipboard", accent: "amber", feature: "order_sheet" },
   { href: "/btb/demo/cleaning-schedule", title: "Cleaning Schedule", desc: "Weekly tasks with before & after photo upload.", iconKey: "sparkles", accent: "purple", feature: "cleaning_schedule" },
   { href: "/btb/demo/temperatures", title: "Temperature Log", desc: "Temperature sheet for food, fridges and freezers, with 90-day history.", iconKey: "thermometer", accent: "green", feature: "temperatures" },

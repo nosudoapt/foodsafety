@@ -16,6 +16,7 @@ test("live BTB page capabilities enforce the real role/grant ceiling, RLS and at
   const db = await createCapabilityDatabase();
   try {
     await seedPlatform(db);
+    await db.exec(capabilitySql("schema-cash-out-role-grants.sql"));
     await db.exec("INSERT INTO profiles(id,restaurant_name,role) VALUES('50000000-0000-4000-8000-000000000001','FoodSafe tenant','owner'); INSERT INTO locations(id,name) VALUES('50000000-0000-4000-8000-000000000002','FoodSafe site')");
 
     await t.test("the SQL static matrix matches every page and role and reapplying preserves data", async () => {
