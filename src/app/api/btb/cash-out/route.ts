@@ -15,6 +15,7 @@ const COLUMNS = [
   "local_purchase", "single_trays", "large_trays", "review_cards", "open_tickets", "local_receipts",
   "wastage", "staff_meals", "created_by", "created_at", "cash_type", "till_id", "float_amount", "counts", "drivers",
   "open_ticket_answer", "open_ticket_details", "comment", "handover_note",
+  "workflow_status", "submitted_by", "submitted_at", "accepted_by", "accepted_at", "reviewed_by", "reviewed_at", "review_note", "returned_at",
 ].join(", ");
 
 const amount = (value: unknown): number => {
@@ -106,12 +107,52 @@ export const GET = btbRoute("cash_out", false, async (context, request) => {
   return { row: result.data ?? null };
 }, { allowLocationWorkspace: true });
 
-export const POST = btbRoute("cash_out", true, async (context, request) => {
+export const POST = btbRoute("cash_out", false, async (context, request) => {
   const { db, identity } = context;
   const location = branchOrLegacy(context, await btbRequestLocation(context, request));
   const body = await readBody(request);
+  const manager = identity.role === "manager" || identity.console === true;
+  const workflowAction = typeof body.workflow_action === "string" ? body.workflow_action : "save";
   const countDate = body.count_date;
   if (!isIsoDate(countDate)) throw new BtbApiError("Choose a valid date.", 400);
+  const targetTill = tillKey(body.till_id);
+  const targetType = cashType(body.cash_type);
+  const existingResult = await cashOutScope(db.from("cash_outs").select(COLUMNS), location)
+    .eq("count_date", countDate).eq("till_id", targetTill).eq("cash_type", targetType).maybeSingle();
+  dbError(existingResult.error, "This cash-out could not be loaded. Please retry.");
+  const existing = existingResult.data as unknown as Record<string, any> | null;
+  if (workflowAction !== "save") {
+    if (!existing) throw new BtbApiError("Save the cash-out draft before changing its status.", 409);
+    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "";
+    let action: string;
+    if (workflowAction === "submit") {
+      if (!manager && (!identity.employeeId || !["staff", "supervisor"].includes(identity.role))) throw new BtbApiError("Only assigned staff can submit a cash-out.", 403);
+      if (existing.workflow_status === "submitted" || existing.workflow_status === "accepted" || existing.workflow_status === "approved") throw new BtbApiError("This cash-out has already been submitted and is locked.", 409);
+      action = "submitted";
+    } else if (workflowAction === "accept") {
+      if (manager || !identity.employeeId) throw new BtbApiError("Only incoming staff can accept a handover.", 403);
+      if (existing.workflow_status !== "submitted") throw new BtbApiError("Only a submitted cash-out can be accepted.", 409);
+      action = "accepted";
+    } else if (workflowAction === "approve" || workflowAction === "return") {
+      if (!manager) throw new BtbApiError("Only a manager can review cash-outs.", 403);
+      if (!["submitted", "accepted"].includes(existing.workflow_status)) throw new BtbApiError("This cash-out is not waiting for review.", 409);
+      if (workflowAction === "return" && !reason) throw new BtbApiError("Add a reason before returning this cash-out.", 400);
+      action = workflowAction === "approve" ? "approved" : "returned";
+    } else {
+      throw new BtbApiError("Choose a valid cash-out action.", 400);
+    }
+    const changed = await db.rpc("cash_out_transition", {
+      p_cash_out_id: existing.id, p_location: location?.id ?? null, p_action: action,
+      p_actor: identity.name, p_reason: reason || null,
+    });
+    dbError(changed.error, "The cash-out status could not be updated.");
+    return { ok: true, row: changed.data };
+  }
+  if (existing && ["submitted", "accepted", "approved"].includes(existing.workflow_status)) {
+    throw new BtbApiError("Submitted cash-outs are locked. A manager must return it with a reason before correction.", 403);
+  }
+  if (!manager && !["staff", "supervisor"].includes(identity.role)) throw new BtbApiError("Only assigned staff can save a cash-out draft.", 403);
+  if (!identity.employeeId && !manager) throw new BtbApiError("Sign in with your assigned staff account to save a draft.", 403);
   if (countDate > btbToday()) throw new BtbApiError("A till count cannot be dated in the future.", 400);
 
   // the open-ticket question cannot be left blank, and "yes" needs the
@@ -169,6 +210,8 @@ export const POST = btbRoute("cash_out", true, async (context, request) => {
     wastage: cleanWastage((Array.isArray(body.wastage) ? body.wastage : []) as { item_name: string; quantity: string | number }[]),
     staff_meals: cleanStaffMeals((Array.isArray(body.staff_meals) ? body.staff_meals : []) as { staff_name: string; item: string; quantity: string | number }[]),
     created_by: identity.name,
+    workflow_status: existing?.workflow_status === "returned" && manager ? "draft" : existing?.workflow_status ?? "draft",
+    ...(existing?.workflow_status === "returned" && manager ? { review_note: null, returned_at: null } : {}),
   };
 
   // One till count per branch per till per day: rewrite that till's row in place

@@ -161,3 +161,5 @@ still decrypt — `decryptSecret` passes legacy plaintext through unchanged.
 
 Server-side route enforcement for `/admin/*` lives in
 [`src/proxy.ts`](../src/proxy.ts) and mirrors these tiers.
+| 67 | `schema-cash-out-workflow.sql` | Locks submitted till counts, supports incoming-staff acceptance and manager review, and keeps an immutable audit snapshot for each workflow transition. |
+| 68 | `schema-cash-out-role-grants.sql` | Allows staff and supervisors to complete shift cash-outs while manager review remains server-gated. |

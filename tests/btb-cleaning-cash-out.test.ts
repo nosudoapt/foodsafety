@@ -45,11 +45,13 @@ test("a session without a branch is refused: there is no shared/unowned tenant",
   assert.match(context, /return filter\.eq\("location_id", location\.id\)/);
 });
 
-test("reads and writes are gated on the feature matrix, so cash-out stays manager-only", () => {
+test("cash-out drafts are available to staff; manager review remains server-enforced", () => {
   assert.match(read(CLEANING), /btbRoute\("cleaning_schedule", false/);
   assert.match(read(CLEANING), /btbRoute\("cleaning_schedule", true/);
   assert.match(read(CASH_OUT), /btbRoute\("cash_out", false/);
-  assert.match(read(CASH_OUT), /btbRoute\("cash_out", true/);
+  assert.match(read(CASH_OUT), /btbRoute\("cash_out", false/);
+  assert.match(read(CASH_OUT), /Only a manager can review cash-outs/);
+  assert.match(read(CASH_OUT), /Submitted cash-outs are locked/);
   // Authentication is the one verified workspace session, not a BTB cookie.
   const auth = read("src/lib/workspace-auth-server.ts");
   assert.match(auth, /throw new BtbApiError\("Please sign in to continue\.", 401\)/);
@@ -57,10 +59,10 @@ test("reads and writes are gated on the feature matrix, so cash-out stays manage
   assert.match(api, /const session = options\?\.session \?\? await requireWorkspaceSession\(\)/);
   assert.match(api, /throw new BtbApiError\("Your role cannot make this change\.", 403\)/);
   assert.ok(!api.includes("BTB_COOKIE"), "btb-api must not read the retired BTB cookie");
-  // And the matrix itself: staff may read the till but never write it.
+  // Shift staff can prepare and submit; the API separately gates approval.
   assert.equal(btbCanView("cash_out", "staff"), true);
-  assert.equal(btbCanEdit("cash_out", "staff"), false);
-  assert.equal(btbCanEdit("cash_out", "supervisor"), false);
+  assert.equal(btbCanEdit("cash_out", "staff"), true);
+  assert.equal(btbCanEdit("cash_out", "supervisor"), true);
   assert.equal(btbCanEdit("cash_out", "manager"), true);
   assert.equal(btbCanEdit("cleaning_schedule", "staff"), true);
   assert.equal(btbCanEdit("cleaning_schedule", "corporate"), false);

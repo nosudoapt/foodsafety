@@ -41,6 +41,14 @@ export interface CashOutRow extends CashOutDraft {
   handover_note?: string | null;
   created_by?: string | null;
   created_at?: string;
+  workflow_status?: "draft" | "submitted" | "accepted" | "returned" | "approved";
+  submitted_by?: string | null;
+  submitted_at?: string | null;
+  accepted_by?: string | null;
+  accepted_at?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
 }
 
 /** Trim and drop blank lines; quantities must be positive numbers. */

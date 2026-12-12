@@ -31,6 +31,7 @@ import {
 } from "@/lib/cash-out";
 import { compressImage, uploadToSupabase } from "@/lib/files";
 import { parsePhotoList, photoSrc, removePhotos } from "@/lib/photos";
+import { useBtbWorkspace } from "@/contexts/BtbWorkspaceContext";
 
 const today = () => isoDay(new Date());
 
@@ -64,6 +65,9 @@ export default function CashOutPage() {
 }
 
 function CashOut({ readOnly }: { readOnly: boolean }) {
+  const { identity } = useBtbWorkspace();
+  const manager = identity?.role === "manager" || identity?.console === true;
+  const [currentRow, setCurrentRow] = useState<CashOutRow | null>(null);
   const [tab, setTab] = useState<"today" | "history">("today");
   const [date, setDate] = useState(today);
   const [tillId, setTillId] = useState("main");
@@ -135,6 +139,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
         const { row } = await fetchJson<{ row: CashOutRow | null }>(
           `/api/btb/cash-out?date=${encodeURIComponent(date)}&till=${encodeURIComponent(tillId)}&cash_type=${cashType}`);
         if (cancelled) return;
+        setCurrentRow(row);
         setForm(
           row
             ? {
@@ -202,30 +207,34 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   const diffNum = overOrShort(countedNum, expectedNum);
   const shortTone = shortageStatus(diffNum);
 
-  const save = async () => {
-    if (readOnly || saving) return;
+  const save = async (): Promise<boolean> => {
+    if (readOnly || saving) return false;
+    if (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? "")) {
+      setError("This cash-out is locked after submission.");
+      return false;
+    }
     if (!countsTouched && !legacyCount) {
       setError("Enter the bills and coins counted in the till before saving.");
-      return;
+      return false;
     }
     // the open-ticket question cannot be left blank; "yes" needs the
     // ticket number and reason before the day can be saved.
     if (!openTicketAnswer) {
       setError("Answer whether there is any open ticket (Yes or No) before saving.");
-      return;
+      return false;
     }
     if (openTicketAnswer === "yes" && !openTicketDetails.trim()) {
       setError("Enter the open ticket number and the reason.");
-      return;
+      return false;
     }
     // a shortage or overage beyond the $2 limit needs a comment.
     if (commentRequired(diffNum) && !comment.trim()) {
       setError(`The till is ${diffNum >= 0 ? "over" : "short"} by more than $2. Add a comment explaining why.`);
-      return;
+      return false;
     }
     if (isEmptyDraft(draft) && countedNum === 0 && !cleanWastage(wastage).length && !cleanStaffMeals(staffMeals).length) {
       setError("Nothing to save — fill in at least one amount, the till count, wastage or a staff meal first.");
-      return;
+      return false;
     }
     setSaving(true);
     setError(null);
@@ -249,16 +258,29 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
       }));
       // Apply the saved row to local state — no full-page reload.
       const saved = normalise(row);
+      setCurrentRow(saved);
       setHistory((prev) => [saved, ...prev.filter((r) => !(r.count_date === saved.count_date && r.till_id === saved.till_id && r.cash_type === saved.cash_type))]
         .sort((a, b) => b.count_date.localeCompare(a.count_date) || (a.till_id ?? "main").localeCompare(b.till_id ?? "main")));
       setLegacyCount(!countsTouched && !!saved);
       setSavedAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
       setError(null);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save this count. Your entries are still here.");
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const transition = async (workflow_action: string, reason = "") => {
+    setSaving(true); setError(null);
+    try {
+      const { row } = await fetchJson<{ row: CashOutRow }>("/api/btb/cash-out", jsonRequest({ count_date: date, till_id: tillId, cash_type: cashType, workflow_action, reason }));
+      setCurrentRow(row);
+      setHistory((rows) => [row, ...rows.filter((r) => r.id !== row.id)]);
+    } catch (e) { setError(e instanceof Error ? e.message : "The cash-out status could not be changed."); }
+    finally { setSaving(false); }
   };
 
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -269,7 +291,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   // Receipt photos for the local purchase — compressed on-device, one object
   // per shot under receipts/{date}/ so several angles fit.
   const addReceipts = async (files: FileList | null) => {
-    if (!files?.length || readOnly || uploading) return;
+    if (!files?.length || readOnly || uploading || (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))) return;
     setUploading(true);
     setError(null);
     try {
@@ -289,7 +311,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
   };
 
   const dropReceipt = async (path: string) => {
-    if (readOnly) return;
+    if (readOnly || (currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))) return;
     setReceipts((r) => r.filter((p) => p !== path));
     setSavedAt(null);
     try {
@@ -321,6 +343,16 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
         action={savedAt ? <Badge accent="green">Saved {savedAt}</Badge> : undefined}
       />
 
+      <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
+        <div><strong>Workflow: {currentRow?.workflow_status ?? "draft"}</strong><p className="text-sm text-slate-600">{currentRow?.review_note || (currentRow?.submitted_at ? `Submitted by ${currentRow.submitted_by ?? "staff"} · ${new Date(currentRow.submitted_at).toLocaleString()}` : "Complete the count, then submit it to lock the record for review.")}</p></div>
+        <div className="flex flex-wrap gap-2">
+          {!readOnly && (!currentRow?.workflow_status || ["draft", "returned"].includes(currentRow.workflow_status)) && <Button disabled={saving || loading} variant="soft" onClick={() => void save()}>Save draft</Button>}
+          {!readOnly && (!currentRow?.workflow_status || ["draft", "returned"].includes(currentRow.workflow_status)) && <Button disabled={saving || loading} accent="red" onClick={async () => { if (await save()) await transition("submit"); }}>Submit & lock</Button>}
+          {!manager && currentRow?.workflow_status === "submitted" && <Button disabled={saving} variant="soft" onClick={() => void transition("accept")}>Accept handover</Button>}
+          {manager && ["submitted", "accepted"].includes(currentRow?.workflow_status ?? "") && <><Button disabled={saving} variant="soft" onClick={() => void transition("approve")}>Approve</Button><Button disabled={saving} variant="soft" onClick={() => { const reason = window.prompt("Reason for returning this cash-out for correction:"); if (reason?.trim()) void transition("return", reason); }}>Return with reason</Button></>}
+        </div>
+      </Card>
+
       <Card className="mb-6 p-5">
         <h2 className="mb-4 text-base font-semibold">Till count (Canadian bills and coins)</h2>
         <div className="mb-4 flex flex-wrap gap-4">
@@ -341,14 +373,14 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
           {CASH_DENOMINATIONS.map((d) => (
             <label key={d.key} className="flex flex-col gap-1 text-sm text-slate-700">
               <span className="font-medium">{d.label}</span>
-              <Input type="number" min={0} step={1} inputMode="numeric" value={counts[d.key] ?? ""} disabled={readOnly}
+              <Input type="number" min={0} step={1} inputMode="numeric" value={counts[d.key] ?? ""} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                 onChange={(e) => { setSavedAt(null); setCountsTouched(true); setCounts((c) => ({ ...c, [d.key]: e.target.value })); }} />
             </label>
           ))}
         </div>
         <label className="mt-4 flex max-w-xs flex-col gap-1 text-sm text-slate-700">
           <span className="font-medium">Float (stays in till)</span>
-          <Input type="number" min={0} step="0.01" inputMode="decimal" value={floatAmount} disabled={readOnly}
+          <Input type="number" min={0} step="0.01" inputMode="decimal" value={floatAmount} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
             onChange={(e) => { setSavedAt(null); setFloatAmount(e.target.value); }} />
         </label>
         <div className="mt-5 grid gap-2 border-t border-slate-200 pt-4 text-sm">
@@ -373,11 +405,11 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
         <div className="grid gap-2">
           {drivers.map((d, i) => (
             <div key={i} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <Input placeholder="Driver name" aria-label="Driver name" value={d.name} disabled={readOnly}
+              <Input placeholder="Driver name" aria-label="Driver name" value={d.name} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                 onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, name: e.target.value } : r))} />
-              <Input placeholder="Fee $" aria-label="Driver fee" type="number" min={0} step="0.01" inputMode="decimal" value={d.fee} disabled={readOnly}
+              <Input placeholder="Fee $" aria-label="Driver fee" type="number" min={0} step="0.01" inputMode="decimal" value={d.fee} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                 onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, fee: e.target.value } : r))} />
-              <Input placeholder="Tip $" aria-label="Driver tip" type="number" min={0} step="0.01" inputMode="decimal" value={d.tip} disabled={readOnly}
+              <Input placeholder="Tip $" aria-label="Driver tip" type="number" min={0} step="0.01" inputMode="decimal" value={d.tip} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                 onChange={(e) => setDrivers((rows) => rows.map((r, j) => j === i ? { ...r, tip: e.target.value } : r))} />
             </div>
           ))}
@@ -393,16 +425,16 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
         <h2 className="mb-4 text-base font-semibold">Open tickets, comment and handover</h2>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-medium text-slate-700">Is there any open ticket?</span>
-          <Button variant={openTicketAnswer === "yes" ? "solid" : "soft"} disabled={readOnly} onClick={() => setOpenTicketAnswer("yes")}>Yes</Button>
-          <Button variant={openTicketAnswer === "no" ? "solid" : "soft"} disabled={readOnly} onClick={() => setOpenTicketAnswer("no")}>No</Button>
+          <Button variant={openTicketAnswer === "yes" ? "solid" : "soft"} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onClick={() => setOpenTicketAnswer("yes")}>Yes</Button>
+          <Button variant={openTicketAnswer === "no" ? "solid" : "soft"} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onClick={() => setOpenTicketAnswer("no")}>No</Button>
         </div>
         {openTicketAnswer === "yes" && (
-          <Input className="mt-3" placeholder="How many, ticket/order number, reason (required)" value={openTicketDetails} disabled={readOnly}
+          <Input className="mt-3" placeholder="How many, ticket/order number, reason (required)" value={openTicketDetails} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
             onChange={(e) => setOpenTicketDetails(e.target.value)} />
         )}
         <div className="mt-4 grid gap-3">
-          <Input placeholder="Comment (explain any shortage)" value={comment} disabled={readOnly} onChange={(e) => setComment(e.target.value)} />
-          <Input placeholder="Handover note for the next shift" value={handoverNote} disabled={readOnly} onChange={(e) => setHandoverNote(e.target.value)} />
+          <Input placeholder="Comment (explain any shortage)" value={comment} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onChange={(e) => setComment(e.target.value)} />
+          <Input placeholder="Handover note for the next shift" value={handoverNote} disabled={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))} onChange={(e) => setHandoverNote(e.target.value)} />
         </div>
       </Card>
 
@@ -449,7 +481,7 @@ function CashOut({ readOnly }: { readOnly: boolean }) {
                   title={f.hint}
                   value={form[f.key]}
                   onChange={set(f.key)}
-                  readOnly={readOnly}
+                  readOnly={readOnly || !!(currentRow && ["submitted", "accepted", "approved"].includes(currentRow.workflow_status ?? ""))}
                   disabled={loading}
                 />
               </label>

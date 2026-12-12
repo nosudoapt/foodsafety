@@ -78,7 +78,7 @@ export const BTB_MATRIX: Record<BtbFeature, Access> = {
   // Opening/closing duties — same who as the prep sheet (the checklist used to be a tab on it).
   checklists:        { view: ALL,    edit: OPS_EDIT },
   // End-of-day money: everyone may read the count, only the store manager writes it.
-  cash_out:          { view: ALL,    edit: MGR_ONLY },
+  cash_out:          { view: ALL,    edit: OPS_EDIT },
   // Supervisors and managers coordinate the team and opening/closing coverage.
   staff_schedule:    { view: ALL,    edit: SHIFT_LEADS },
   employees:         { view: SUP_UP, edit: SHIFT_LEADS },
