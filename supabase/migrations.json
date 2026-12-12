@@ -314,6 +314,11 @@
       "step": 65,
       "file": "schema-btb-invite-idempotent.sql",
       "description": "Inviting is idempotent by normalised email: retrying after a timeout reuses the existing employee even if the typed name differs, while a role mismatch still refuses. Concurrent retries serialise on the email, so one live invitation and one person result."
+    },
+    {
+      "step": 66,
+      "file": "schema-cash-out-reconciliation.sql",
+      "description": "Adds bill/coin counts, till and shift keys and two-year retention with server-only cash-out access. A count is unique per branch/till/shift type/day; existing records are preserved."
     }
   ]
 }

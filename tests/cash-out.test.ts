@@ -2,8 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CASH_OUT_RETENTION_DAYS,
+  commentRequired,
+  countedCash,
+  expectedCash,
   isEmptyDraft,
+  isoDay,
+  overOrShort,
   retentionCutoff,
+  safeCashOut,
+  shortageStatus,
   toDraft,
   tillLeft,
   totalCashIn,
@@ -78,16 +85,45 @@ test("history totals sum every column across the window", () => {
   assert.equal(t.till_amount, 350.5);
 });
 
-test("retention window is 30 days including today", () => {
-  assert.equal(CASH_OUT_RETENTION_DAYS, 30);
-  assert.equal(retentionCutoff(TODAY), "2026-09-03");
-  assert.equal(withinRetention("2026-09-03", TODAY), true, "cutoff day is kept");
-  assert.equal(withinRetention("2026-09-02", TODAY), false, "day before cutoff is purged");
+test("retention window is 2 years (730 days) including today", () => {
+  assert.equal(CASH_OUT_RETENTION_DAYS, 730);
+  const cutoff = retentionCutoff(TODAY);
+  assert.equal(withinRetention(cutoff, TODAY), true, "cutoff day is kept");
+  const dayBefore = new Date(`${cutoff}T12:00:00`);
+  dayBefore.setDate(dayBefore.getDate() - 1);
+  assert.equal(withinRetention(isoDay(dayBefore), TODAY), false, "day before cutoff is purged");
   assert.equal(withinRetention(TODAY, TODAY), true);
   assert.equal(withinRetention("2026-10-03", TODAY), false, "future dates aren't in the window");
 });
 
 test("window crosses a month boundary and never leaves the local calendar", () => {
-  assert.equal(retentionCutoff("2026-03-05"), "2026-02-04");
-  assert.equal(retentionCutoff("2026-01-01"), "2025-12-03");
+  assert.equal(retentionCutoff("2026-03-05"), "2024-03-06");
+});
+
+test("cash out to safe deducts driver fees, tips and cash purchases", () => {
+  assert.equal(safeCashOut(1800, 120.25, 45, 30), 1604.75);
+});
+
+test("expected cash = float + safe; over/short = counted − expected", () => {
+  const expected = expectedCash(250, 1604.75);
+  assert.equal(expected, 1854.75);
+  assert.equal(overOrShort(1854.75, expected), 0);
+  assert.equal(overOrShort(1856.75, expected), 2);
+  assert.equal(overOrShort(1852.75, expected), -2);
+});
+
+test("green at zero, yellow up to $2, red above $2", () => {
+  assert.equal(shortageStatus(0), "green");
+  assert.equal(shortageStatus(2), "yellow");
+  assert.equal(shortageStatus(-2), "yellow");
+  assert.equal(shortageStatus(2.01), "red");
+  assert.equal(shortageStatus(-5), "red");
+  assert.equal(commentRequired(2.5), true);
+  assert.equal(commentRequired(1.5), false);
+});
+
+test("counted cash sums bills and coins; blanks are 0 and pennies are not counted", () => {
+  assert.equal(countedCash({}), 0);
+  assert.equal(countedCash({ bill_100: 2, bill_20: 1, coin_2: 3, coin_025: 4 }), 200 + 20 + 6 + 1);
+  assert.equal(countedCash({ bill_5: "3", coin_1: "", coin_005: 1.9 }), 15 + 0 + 0.05);
 });

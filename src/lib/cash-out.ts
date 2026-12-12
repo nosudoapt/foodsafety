@@ -1,4 +1,4 @@
-// Cash Out — end-of-day till math and the 30-day retention window. Pure
+// Cash Out — till reconciliation math and the 730-day retention window. Pure
 // helpers so the page and the tests agree on what each number means.
 
 export interface CashOutDraft {
@@ -30,6 +30,15 @@ export interface CashOutRow extends CashOutDraft {
   local_receipts?: string | null;
   wastage?: WastageLine[] | null;
   staff_meals?: StaffMealLine[] | null;
+  cash_type?: "shift_changeover" | "end_of_day";
+  till_id?: string;
+  float_amount?: number | string | null;
+  counts?: Record<string, number> | null;
+  drivers?: { name: string; fee: number; tip: number }[] | null;
+  open_ticket_answer?: "yes" | "no" | null;
+  open_ticket_details?: string | null;
+  comment?: string | null;
+  handover_note?: string | null;
   created_by?: string | null;
   created_at?: string;
 }
@@ -61,7 +70,55 @@ export function parseStaffMeals(value: unknown): StaffMealLine[] {
   return Array.isArray(value) ? cleanStaffMeals(value as { staff_name: string; item: string; quantity: string | number }[]) : [];
 }
 
-export const CASH_OUT_RETENTION_DAYS = 30;
+/** all records are kept for 2 years (730 days). */
+export const CASH_OUT_RETENTION_DAYS = 730;
+
+/** the cash that goes to the safe after driver fees, tips and cash purchases. */
+export const safeCashOut = (cashSale: number, driverFees: number, driverTips: number, cashPurchases: number): number =>
+  round2(num(cashSale) - num(driverFees) - num(driverTips) - num(cashPurchases));
+
+/** Canadian bills and coins, value in dollars per unit. Pennies are not counted. */
+export const CASH_DENOMINATIONS = [
+  { key: "bill_100", label: "$100", value: 100 },
+  { key: "bill_50", label: "$50", value: 50 },
+  { key: "bill_20", label: "$20", value: 20 },
+  { key: "bill_10", label: "$10", value: 10 },
+  { key: "bill_5", label: "$5", value: 5 },
+  { key: "coin_2", label: "$2 toonie", value: 2 },
+  { key: "coin_1", label: "$1 loonie", value: 1 },
+  { key: "coin_025", label: "25¢ quarter", value: 0.25 },
+  { key: "coin_010", label: "10¢ dime", value: 0.1 },
+  { key: "coin_005", label: "5¢ nickel", value: 0.05 },
+] as const;
+
+export type DenominationKey = (typeof CASH_DENOMINATIONS)[number]["key"];
+export type DenominationCounts = Record<DenominationKey, number>;
+
+/** counts per denomination → Counted cash. Blank/junk counts as 0. */
+export function countedCash(counts: Partial<Record<DenominationKey, string | number | null | undefined>>): number {
+  return round2(
+    CASH_DENOMINATIONS.reduce((sum, d) => {
+      const n = Math.max(0, Math.floor(num(counts[d.key])));
+      return sum + n * d.value;
+    }, 0),
+  );
+}
+
+/** Expected cash = Float + Cash out to safe. */
+export const expectedCash = (float: number, safeOut: number): number => round2(num(float) + num(safeOut));
+
+/** Over or short = Counted cash − Expected cash (positive = over). */
+export const overOrShort = (counted: number, expected: number): number => round2(num(counted) - num(expected));
+
+/** green at zero, yellow up to the limit (default $2), red above it. */
+export function shortageStatus(diff: number, limit = 2): "green" | "yellow" | "red" {
+  const abs = Math.abs(num(diff));
+  if (abs === 0) return "green";
+  return abs <= limit ? "yellow" : "red";
+}
+
+/** a comment is required when the difference is above the limit. */
+export const commentRequired = (diff: number, limit = 2): boolean => shortageStatus(diff, limit) === "red";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
